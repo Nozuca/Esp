@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ESP Advanced - Full Hand Tracking</title>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: 'Courier New', monospace;
+            background: #000;
+            color: #0f0;
+            overflow: hidden;
+        }
+        
+        .container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+        }
+        
+        video {
+            display: none;
+        }
+        
+        canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.3);
+        }
+        
+        .hud {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(0, 0, 0, 0.8);
+            border: 2px solid #0f0;
+            padding: 15px;
+            font-size: 14px;
+            box-shadow: 0 0 20px rgba(0, 255, 0, 0.5);
+            z-index: 100;
+        }
+        
+        .hud-line {
+            margin: 5px 0;
+            display: flex;
+            justify-content: space-between;
+            gap: 20px;
+        }
+        
+        .hud-label {
+            color: #0f0;
+        }
+        
+        .hud-value {
+            color: #0ff;
+            font-weight: bold;
+        }
+        
+        .hand-status {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            background: rgba(0, 0, 0, 0.8);
+            border: 2px solid #0f0;
+            padding: 15px;
+            font-size: 14px;
+            box-shadow: 0 0 20px rgba(0, 255, 0, 0.5);
+            z-index: 100;
+            min-width: 200px;
+        }
+        
+        .finger-status {
+            margin: 5px 0;
+            display: flex;
+            justify-content: space-between;
+        }
+        
+        .finger-name {
+            color: #0f0;
+        }
+        
+        .finger-state {
+            font-weight: bold;
+        }
+        
+        .finger-state.extended {
+            color: #0f0;
+        }
+        
+        .finger-state.folded {
+            color: #f00;
+        }
+        
+        .crosshair {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            width: 30px;
+            height: 30px;
+            pointer-events: none;
+            z-index: 99;
+        }
+        
+        .crosshair::before,
+        .crosshair::after {
+            content: '';
+            position: absolute;
+            background: #0f0;
+            box-shadow: 0 0 10px #0f0;
+        }
+        
+        .crosshair::before {
+            width: 2px;
+            height: 100%;
+            left: 50%;
+            transform: translateX(-50%);
+        }
+        
+        .crosshair::after {
+            height: 2px;
+            width: 100%;
+            top: 50%;
+            transform: translateY(-50%);
+        }
+        
+        .title {
+            position: absolute;
+            top: 10px;
+            left: 50%;
+            transform: translateX(-50%);
+            font-size: 24px;
+            font-weight: bold;
+            color: #0f0;
+            text-shadow: 0 0 10px #0f0, 0 0 20px #0f0;
+            letter-spacing: 3px;
+            z-index: 100;
+        }
+        
+        @keyframes scan {
+            0% { opacity: 0.3; }
+            50% { opacity: 1; }
+            100% { opacity: 0.3; }
+        }
+        
+        .scanning {
+            animation: scan 2s infinite;
+        }
+
+        .gesture-alert {
+            position: absolute;
+            bottom: 50px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(255, 0, 0, 0.9);
+            border: 3px solid #f00;
+            padding: 20px 40px;
+            font-size: 24px;
+            font-weight: bold;
+            color: #fff;
+            text-shadow: 0 0 10px #f00;
+            box-shadow: 0 0 30px rgba(255, 0, 0, 0.8);
+            z-index: 101;
+            display: none;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="title scanning">⚠ ESP WALLHACK + HAND TRACKING ACTIVE ⚠</div>
+        
+        <div class="crosshair"></div>
+        
+        <div class="hud">
+            <div class="hud-line">
+                <span class="hud-label">STATUS:</span>
+                <span class="hud-value" id="status">INITIALIZING</span>
+            </div>
+            <div class="hud-line">
+                <span class="hud-label">TARGETS:</span>
+                <span class="hud-value" id="targets">0</span>
+            </div>
+            <div class="hud-line">
+                <span class="hud-label">HANDS:</span>
+                <span class="hud-value" id="handsCount">0</span>
+            </div>
+            <div class="hud-line">
+                <span class="hud-label">DISTANCE:</span>
+                <span class="hud-value" id="distance">-- m</span>
+            </div>
+            <div class="hud-line">
+                <span class="hud-label">FPS:</span>
+                <span class="hud-value" id="fps">--</span>
+            </div>
+        </div>
+
+        <div class="hand-status" id="handStatus">
+            <div style="color: #0ff; font-weight: bold; margin-bottom: 10px;">📋 HAND TRACKING</div>
+            <div id="leftHandInfo">LEFT HAND: <span style="color: #f00;">NOT DETECTED</span></div>
+            <div style="height: 10px;"></div>
+            <div id="rightHandInfo">RIGHT HAND: <span style="color: #f00;">NOT DETECTED</span></div>
+        </div>
+
+        <div class="gesture-alert" id="gestureAlert">🎯 GESTURE DETECTED 🎯</div>
+        
+        <video id="video" autoplay playsinline></video>
+        <canvas id="canvas"></canvas>
+    </div>
+
+    <script>
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        
+        let pose, hands, camera;
+        let lastTime = Date.now();
+        let fps = 0;
+        let poseResults = null;
+        let handsResults = null;
+
+        function resizeCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        resizeCanvas();
+        window.addEventListener('resize', resizeCanvas);
+
+        function calculateDistance(landmarks) {
+            const nose = landmarks[0];
+            const leftEar = landmarks[7];
+            const rightEar = landmarks[8];
+            
+            if (nose && leftEar && rightEar) {
+                const headWidth = Math.abs(leftEar.x - rightEar.x) * canvas.width;
+                const distance = (15 * canvas.width) / (headWidth * 100);
+                return distance.toFixed(1);
+            }
+            return null;
+        }
+
+        function drawBoundingBox(landmarks) {
+            let minX = Infinity, minY = Infinity;
+            let maxX = -Infinity, maxY = -Infinity;
+            
+            landmarks.forEach(landmark => {
+                if (landmark && landmark.visibility > 0.5) {
+                    const x = landmark.x * canvas.width;
+                    const y = landmark.y * canvas.height;
+                    minX = Math.min(minX, x);
+                    minY = Math.min(minY, y);
+                    maxX = Math.max(maxX, x);
+                    maxY = Math.max(maxY, y);
+                }
+            });
+            
+            const padding = 20;
+            minX -= padding;
+            minY -= padding;
+            maxX += padding;
+            maxY += padding;
+            
+            ctx.strokeStyle = '#0f0';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(minX, minY, maxX - minX, maxY - minY);
+            
+            const cornerLen = 20;
+            ctx.lineWidth = 3;
+            
+            ctx.beginPath();
+            ctx.moveTo(minX, minY + cornerLen);
+            ctx.lineTo(minX, minY);
+            ctx.lineTo(minX + cornerLen, minY);
+            ctx.stroke();
+            
+            ctx.beginPath();
+            ctx.moveTo(maxX - cornerLen, minY);
+            ctx.lineTo(maxX, minY);
+            ctx.lineTo(maxX, minY + cornerLen);
+            ctx.stroke();
+            
+            ctx.beginPath();
+            ctx.moveTo(minX, maxY - cornerLen);
+            ctx.lineTo(minX, maxY);
+            ctx.lineTo(minX + cornerLen, maxY);
+            ctx.stroke();
+            
+            ctx.beginPath();
+            ctx.moveTo(maxX - cornerLen, maxY);
+            ctx.lineTo(maxX, maxY);
+            ctx.lineTo(maxX, maxY - cornerLen);
+            ctx.stroke();
+            
+            return { minX, minY, maxX, maxY };
+        }
+
+        function drawSnaplines(landmarks) {
+            const centerX = canvas.width / 2;
+            const centerY = canvas.height / 2;
+            
+            const keyPoints = [0, 11, 12, 15, 16, 23, 24];
+            
+            ctx.strokeStyle = '#0ff';
+            ctx.lineWidth = 1;
+            ctx.setLineDash([5, 5]);
+            
+            keyPoints.forEach(index => {
+                const landmark = landmarks[index];
+                if (landmark && landmark.visibility > 0.5) {
+                    const x = landmark.x * canvas.width;
+                    const y = landmark.y * canvas.height;
+                    
+                    ctx.beginPath();
+                    ctx.moveTo(centerX, centerY);
+                    ctx.lineTo(x, y);
+                    ctx.stroke();
+                }
+            });
+            
+            ctx.setLineDash([]);
+        }
+
+        function drawSkeleton(landmarks) {
+            const connections = [
+                [0, 1], [1, 2], [2, 3], [3, 7], [0, 4], [4, 5], [5, 6], [6, 8],
+                [9, 10], [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
+                [11, 23], [12, 24], [23, 24], [23, 25], [24, 26], [25, 27], [26, 28],
+                [27, 29], [28, 30], [29, 31], [30, 32], [27, 31], [28, 32]
+            ];
+            
+            ctx.shadowBlur = 15;
+            ctx.shadowColor = '#0f0';
+            ctx.strokeStyle = '#0f0';
+            ctx.lineWidth = 3;
+            
+            connections.forEach(([start, end]) => {
+                const startPoint = landmarks[start];
+                const endPoint = landmarks[end];
+                
+                if (startPoint && endPoint && startPoint.visibility > 0.5 && endPoint.visibility > 0.5) {
+                    ctx.beginPath();
+                    ctx.moveTo(startPoint.x * canvas.width, startPoint.y * canvas.height);
+                    ctx.lineTo(endPoint.x * canvas.width, endPoint.y * canvas.height);
+                    ctx.stroke();
+                }
+            });
+            
+            ctx.shadowBlur = 10;
+            landmarks.forEach((landmark, index) => {
+                if (landmark && landmark.visibility > 0.5) {
+                    const x = landmark.x * canvas.width;
+                    const y = landmark.y * canvas.height;
+                    
+                    if ([0, 15, 16].includes(index)) {
+                        ctx.fillStyle = '#f00';
+                        ctx.shadowColor = '#f00';
+                    } else {
+                        ctx.fillStyle = '#0ff';
+                        ctx.shadowColor = '#0ff';
+                    }
+                    
+                    ctx.beginPath();
+                    ctx.arc(x, y, 5, 0, 2 * Math.PI);
+                    ctx.fill();
+                }
+            });
+            
+            ctx.shadowBlur = 0;
+        }
+
+        // Dessiner les mains avec détection des doigts
+        function drawHands(handsList) {
+            if (!handsList || handsList.length === 0) return;
+
+            const fingerNames = ['THUMB', 'INDEX', 'MIDDLE', 'RING', 'PINKY'];
+            let leftHandHTML = 'LEFT HAND: <span style="color: #f00;">NOT DETECTED</span>';
+            let rightHandHTML = 'RIGHT HAND: <span style="color: #f00;">NOT DETECTED</span>';
+
+            handsList.forEach((hand) => {
+                const landmarks = hand.landmarks;
+                const handedness = hand.handedness;
+                const isLeft = handedness === 'Left';
+                
+                // Connexions des doigts
+                const connections = [
+                    [0, 1], [1, 2], [2, 3], [3, 4],        // Pouce
+                    [0, 5], [5, 6], [6, 7], [7, 8],        // Index
+                    [0, 9], [9, 10], [10, 11], [11, 12],   // Majeur
+                    [0, 13], [13, 14], [14, 15], [15, 16], // Annulaire
+                    [0, 17], [17, 18], [18, 19], [19, 20], // Auriculaire
+                    [5, 9], [9, 13], [13, 17]              // Paume
+                ];
+
+                // Dessiner les connexions
+                ctx.shadowBlur = 15;
+                ctx.shadowColor = isLeft ? '#ff00ff' : '#ffff00';
+                ctx.strokeStyle = isLeft ? '#ff00ff' : '#ffff00';
+                ctx.lineWidth = 4;
+
+                connections.forEach(([start, end]) => {
+                    const startPoint = landmarks[start];
+                    const endPoint = landmarks[end];
+                    
+                    ctx.beginPath();
+                    ctx.moveTo(startPoint.x * canvas.width, startPoint.y * canvas.height);
+                    ctx.lineTo(endPoint.x * canvas.width, endPoint.y * canvas.height);
+                    ctx.stroke();
+                });
+
+                // Dessiner les points des doigts
+                ctx.shadowBlur = 10;
+                landmarks.forEach((landmark, index) => {
+                    const x = landmark.x * canvas.width;
+                    const y = landmark.y * canvas.height;
+                    
+                    // Bout des doigts en rouge vif
+                    if ([4, 8, 12, 16, 20].includes(index)) {
+                        ctx.fillStyle = '#f00';
+                        ctx.shadowColor = '#f00';
+                        ctx.beginPath();
+                        ctx.arc(x, y, 8, 0, 2 * Math.PI);
+                        ctx.fill();
+                        
+                        // Label du doigt
+                        ctx.font = 'bold 12px Courier New';
+                        ctx.fillText(fingerNames[Math.floor(index / 4)], x + 12, y - 5);
+                    } else {
+                        ctx.fillStyle = isLeft ? '#ff00ff' : '#ffff00';
+                        ctx.shadowColor = isLeft ? '#ff00ff' : '#ffff00';
+                        ctx.beginPath();
+                        ctx.arc(x, y, 5, 0, 2 * Math.PI);
+                        ctx.fill();
+                    }
+                });
+
+                // Détecter l'état des doigts
+                const fingerStates = detectFingerStates(landmarks);
+                
+                // Générer le HTML pour le statut
+                let statusHTML = `<div style="color: #0f0; font-weight: bold;">${isLeft ? 'LEFT' : 'RIGHT'} HAND: DETECTED</div>`;
+                statusHTML += '<div style="margin-top: 5px;">';
+                fingerNames.forEach((name, i) => {
+                    const state = fingerStates[i];
+                    const color = state ? '#0f0' : '#f00';
+                    const text = state ? 'EXTENDED' : 'FOLDED';
+                    statusHTML += `<div class="finger-status">
+                        <span class="finger-name">${name}:</span>
+                        <span class="finger-state" style="color: ${color};">${text}</span>
+                    </div>`;
+                });
+                statusHTML += '</div>';
+
+                if (isLeft) {
+                    leftHandHTML = statusHTML;
+                } else {
+                    rightHandHTML = statusHTML;
+                }
+
+                // Détecter des gestes
+                detectGestures(fingerStates, isLeft);
+
+                ctx.shadowBlur = 0;
+            });
+
+            document.getElementById('leftHandInfo').innerHTML = leftHandHTML;
+            document.getElementById('rightHandInfo').innerHTML = rightHandHTML;
+        }
+
+        // Détecter si chaque doigt est levé ou baissé
+        function detectFingerStates(landmarks) {
+            const fingerStates = [];
+            
+            // Pouce (différent car horizontal)
+            fingerStates.push(landmarks[4].x < landmarks[3].x);
+            
+            // Autres doigts (index, majeur, annulaire, auriculaire)
+            const fingerTips = [8, 12, 16, 20];
+            const fingerPips = [6, 10, 14, 18];
+            
+            fingerTips.forEach((tip, i) => {
+                fingerStates.push(landmarks[tip].y < landmarks[fingerPips[i]].y);
+            });
+            
+            return fingerStates;
+        }
+
+        // Détecter des gestes spécifiques
+        function detectGestures(fingerStates, isLeft) {
+            const gestureAlert = document.getElementById('gestureAlert');
+            
+            // Victory / Peace sign (index + majeur levés, autres baissés)
+            if (!fingerStates[0] && fingerStates[1] && fingerStates[2] && !fingerStates[3] && !fingerStates[4]) {
+                gestureAlert.textContent = `✌️ PEACE SIGN (${isLeft ? 'LEFT' : 'RIGHT'})`;
+                gestureAlert.style.display = 'block';
+                setTimeout(() => gestureAlert.style.display = 'none', 1000);
+            }
+            
+            // Rock sign (index + auriculaire levés)
+            if (!fingerStates[0] && fingerStates[1] && !fingerStates[2] && !fingerStates[3] && fingerStates[4]) {
+                gestureAlert.textContent = `🤘 ROCK SIGN (${isLeft ? 'LEFT' : 'RIGHT'})`;
+                gestureAlert.style.display = 'block';
+                setTimeout(() => gestureAlert.style.display = 'none', 1000);
+            }
+            
+            // Thumbs up
+            if (fingerStates[0] && !fingerStates[1] && !fingerStates[2] && !fingerStates[3] && !fingerStates[4]) {
+                gestureAlert.textContent = `👍 THUMBS UP (${isLeft ? 'LEFT' : 'RIGHT'})`;
+                gestureAlert.style.display = 'block';
+                setTimeout(() => gestureAlert.style.display = 'none', 1000);
+            }
+            
+            // Tous les doigts levés
+            if (fingerStates.every(state => state)) {
+                gestureAlert.textContent = `✋ OPEN HAND (${isLeft ? 'LEFT' : 'RIGHT'})`;
+                gestureAlert.style.display = 'block';
+                setTimeout(() => gestureAlert.style.display = 'none', 1000);
+            }
+            
+            // Poing fermé
+            if (fingerStates.every(state => !state)) {
+                gestureAlert.textContent = `✊ FIST (${isLeft ? 'LEFT' : 'RIGHT'})`;
+                gestureAlert.style.display = 'block';
+                setTimeout(() => gestureAlert.style.display = 'none', 1000);
+            }
+        }
+
+        function render() {
+            const now = Date.now();
+            fps = Math.round(1000 / (now - lastTime));
+            lastTime = now;
+            
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            if (poseResults && poseResults.poseLandmarks) {
+                const landmarks = poseResults.poseLandmarks;
+                
+                drawSnaplines(landmarks);
+                drawBoundingBox(landmarks);
+                drawSkeleton(landmarks);
+                
+                document.getElementById('status').textContent = 'ACTIVE';
+                document.getElementById('status').style.color = '#0f0';
+                document.getElementById('targets').textContent = '1';
+                
+                const distance = calculateDistance(landmarks);
+                if (distance) {
+                    document.getElementById('distance').textContent = distance + ' m';
+                }
+            } else {
+                document.getElementById('status').textContent = 'SCANNING';
+                document.getElementById('status').style.color = '#ff0';
+                document.getElementById('targets').textContent = '0';
+                document.getElementById('distance').textContent = '-- m';
+            }
+
+            if (handsResults && handsResults.multiHandLandmarks && handsResults.multiHandedness) {
+                const handsList = handsResults.multiHandLandmarks.map((landmarks, i) => ({
+                    landmarks: landmarks,
+                    handedness: handsResults.multiHandedness[i].label
+                }));
+                
+                drawHands(handsList);
+                document.getElementById('handsCount').textContent = handsList.length;
+            } else {
+                document.getElementById('handsCount').textContent = '0';
+                document.getElementById('leftHandInfo').innerHTML = 'LEFT HAND: <span style="color: #f00;">NOT DETECTED</span>';
+                document.getElementById('rightHandInfo').innerHTML = 'RIGHT HAND: <span style="color: #f00;">NOT DETECTED</span>';
+            }
+            
+            document.getElementById('fps').textContent = fps;
+        }
+
+        // Initialisation Pose
+        pose = new Pose({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`
+        });
+
+        pose.setOptions({
+            modelComplexity: 1,
+            smoothLandmarks: true,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+
+        pose.onResults((results) => {
+            poseResults = results;
+            render();
+        });
+
+        // Initialisation Hands
+        hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 2,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7,
+            minTrackingConfidence: 0.5
+        });
+
+        hands.onResults((results) => {
+            handsResults = results;
+        });
+
+        // Caméra
+        camera = new Camera(video, {
+            onFrame: async () => {
+                await pose.send({image: video});
+                await hands.send({image: video});
+            },
+            width: 1280,
+            height: 720
+        });
+
+        camera.start();
+    </script>
+</body>
+</html>
